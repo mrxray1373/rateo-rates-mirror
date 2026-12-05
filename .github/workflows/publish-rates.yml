@@ -4,7 +4,8 @@ on:
     branches: [main]
     paths: ['.github/workflows/publish-rates.yml']
   schedule:
-    - cron: '11,41 * * * *'
+    - cron: '7,27,47 8-23 * * *'
+      timezone: Asia/Tehran
   workflow_dispatch:
 
 permissions: {}
@@ -24,12 +25,19 @@ jobs:
     environment: github-pages
     steps:
       - name: Fetch and validate the public snapshot
+        id: snapshot
         run: |
           python3 - <<'PY'
           import json
+          import os
           from datetime import datetime, timezone
           from pathlib import Path
           from urllib.request import HTTPRedirectHandler, build_opener
+          from zoneinfo import ZoneInfo
+
+          if datetime.now(ZoneInfo('Asia/Tehran')).hour < 8:
+              print('Outside the Tehran publication window')
+              raise SystemExit(0)
 
           class NoRedirect(HTTPRedirectHandler):
               def redirect_request(self, *args, **kwargs):
@@ -67,15 +75,39 @@ jobs:
               Path('site').mkdir(exist_ok=True)
               Path('site/rates-lite.json').write_bytes(data)
               Path('site/index.html').write_text('<!doctype html><meta charset="utf-8"><title>Rateo public rates</title><a href="rates-lite.json">Rateo public rates JSON</a>', encoding='utf-8')
+              with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+                  print('ready=true', file=output)
               print(f'Publishing snapshot from {built.isoformat()} ({len(data)} bytes)')
               break
           else:
               raise SystemExit('No fresh snapshot. The existing Pages deployment was preserved.')
           PY
       - name: Upload Pages artifact
+        if: steps.snapshot.outputs.ready == 'true'
         uses: actions/upload-pages-artifact@v4
         with:
           path: site
           retention-days: 1
+      - name: Wait for Pages artifact to become visible
+        if: steps.snapshot.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifacts="/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts"
+          for attempt in 1 2 3 4 5 6; do
+            if gh api "$artifacts" --jq '.artifacts[] | select(.name == "github-pages" and (.expired | not)) | .id' | grep -q '[0-9]'; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 6 ]; then sleep 5; fi
+          done
+          echo 'The uploaded Pages artifact did not become visible within 25 seconds.' >&2
+          exit 1
+      - name: Recheck the Tehran publication window
+        id: window
+        if: steps.snapshot.outputs.ready == 'true'
+        run: |
+          hour="$(TZ=Asia/Tehran date +%H)"
+          if (( 10#$hour >= 8 )); then echo 'allowed=true' >> "$GITHUB_OUTPUT"; fi
       - name: Publish to GitHub Pages
+        if: steps.window.outputs.allowed == 'true'
         uses: actions/deploy-pages@v4
