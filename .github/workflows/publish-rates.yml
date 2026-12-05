@@ -1,0 +1,80 @@
+name: Publish public rates
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-rates.yml']
+  schedule:
+    - cron: '11,41 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: rateo-public-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    environment: github-pages
+    steps:
+      - name: Fetch and validate the public snapshot
+        run: |
+          python3 - <<'PY'
+          import json
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from urllib.request import HTTPRedirectHandler, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          sources = (
+              'https://rateo-rates-fallback.mr-xray13.workers.dev/rates-lite.json',
+              'https://rateo-rates-mirror-default-rtdb.europe-west1.firebasedatabase.app/publicRates/latest.json',
+          )
+          sections = {'iran', 'global', 'crypto', 'bourse', 'fx'}
+          opener = build_opener(NoRedirect())
+          for url in sources:
+              try:
+                  with opener.open(url, timeout=12) as response:
+                      wire = response.read(131073)
+                  if len(wire) > 131072:
+                      raise ValueError('oversized response')
+                  snapshot = json.loads(wire)
+                  if isinstance(snapshot, str):
+                      snapshot = json.loads(snapshot)
+                  if snapshot['schema'] != 'rateo.rates-lite.v1' or set(snapshot['sections']) != sections:
+                      raise ValueError('invalid snapshot')
+                  built = datetime.fromisoformat(snapshot['built_at'].replace('Z', '+00:00'))
+                  age = (datetime.now(timezone.utc) - built).total_seconds()
+                  if not -300 <= age <= 900:
+                      raise ValueError('snapshot is not fresh')
+                  if not any(section.get('quotes') for section in snapshot['sections'].values()):
+                      raise ValueError('no public rates')
+                  data = json.dumps(snapshot, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()
+                  if len(data) > 65536:
+                      raise ValueError('oversized snapshot')
+              except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                  print(f'{url}: {type(error).__name__}')
+                  continue
+              Path('site').mkdir(exist_ok=True)
+              Path('site/rates-lite.json').write_bytes(data)
+              Path('site/index.html').write_text('<!doctype html><meta charset="utf-8"><title>Rateo public rates</title><a href="rates-lite.json">Rateo public rates JSON</a>', encoding='utf-8')
+              print(f'Publishing snapshot from {built.isoformat()} ({len(data)} bytes)')
+              break
+          else:
+              raise SystemExit('No fresh snapshot. The existing Pages deployment was preserved.')
+          PY
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+          retention-days: 1
+      - name: Publish to GitHub Pages
+        uses: actions/deploy-pages@v4
