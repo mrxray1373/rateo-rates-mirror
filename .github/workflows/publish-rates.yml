@@ -58,7 +58,7 @@ jobs:
                       snapshot = json.loads(snapshot)
                   if snapshot['schema'] != 'rateo.rates-lite.v1' or set(snapshot['sections']) != sections:
                       raise ValueError('invalid snapshot')
-                  built = datetime.fromisoformat(snapshot['built_at'].replace('Z', '+00:00'))    x
+                  built = datetime.fromisoformat(snapshot['built_at'].replace('Z', '+00:00'))
                   age = (datetime.now(timezone.utc) - built).total_seconds()
                   if not -300 <= age <= 900:
                       raise ValueError('snapshot is not fresh')
